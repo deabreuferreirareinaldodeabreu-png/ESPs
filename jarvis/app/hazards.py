@@ -62,7 +62,12 @@ def _point(coords) -> tuple[float | None, float | None]:
     walk(coords)
     if not points:
         return None, None
-    lon = sum(point[0] for point in points) / len(points)
+    lons = [point[0] for point in points]
+    if max(lons) - min(lons) > 180:
+        lons = [lon + 360 if lon < 0 else lon for lon in lons]
+    lon = sum(lons) / len(lons)
+    if lon > 180:
+        lon -= 360
     lat = sum(point[1] for point in points) / len(points)
     return lon, lat
 

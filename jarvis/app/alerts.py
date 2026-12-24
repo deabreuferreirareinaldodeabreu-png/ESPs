@@ -50,7 +50,7 @@ def evaluate(prefs: dict, weather: dict | None, quakes: dict | None, feed: list[
                     item.get("event") or "Official weather alert",
                     item.get("headline") or item.get("area") or "NWS alert",
                     source="NWS",
-                    key=f"nws-{item.get('event')}-{item.get('onset')}",
+                    key=f"nws-{item.get('url') or ''}-{item.get('event')}-{item.get('onset')}-{item.get('area')}",
                 )
             )
         for signal in weather.get("model_signals") or []:

@@ -53,3 +53,10 @@ def test_polygon_event_gets_a_map_point():
     assert lon is not None and lat is not None
     assert -10.0 <= lon <= -8.0
     assert 30.0 <= lat <= 32.0
+
+
+def test_dateline_polygon_stays_near_the_antimeridian():
+    lon, lat = _point([[[179.0, 10.0], [-179.0, 10.0], [-179.0, 12.0], [179.0, 10.0]]])
+    assert lon is not None
+    assert abs(lon) > 170
+    assert 10.0 <= lat <= 12.0

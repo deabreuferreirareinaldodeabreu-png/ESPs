@@ -69,7 +69,7 @@ function setView(name) {
   document.querySelectorAll(".view").forEach((view) => view.classList.toggle("active", view.id === `view-${name}`));
   if (name === "map" || name === "command") setTimeout(() => Object.values(state.maps).forEach((map) => map.invalidateSize()), 50);
   if (name === "weather") renderWeatherBoard();
-  if (name === "monitor") loadMonitor();
+  if (name === "monitor") loadMonitor().catch((err) => banner(err.message));
   if (name === "alerts") loadAlerts({ fill: !state.prefsDirty });
   if (name === "engine") loadEngine();
   if (name === "reports") loadReports();
@@ -350,7 +350,7 @@ async function selectPlace(place, options = {}) {
     if (seq !== state.placeSeq) return;
     state.weather = packed.data;
     if (packed.stale) banner(packed.error || "Showing cached weather.");
-    else if (!options.quiet) banner("");
+    else banner("");
     $("link-state").textContent = packed.stale ? "Weather cache" : "Link online";
     renderCommandWeather();
     renderWeatherBoard();
@@ -364,8 +364,6 @@ async function selectPlace(place, options = {}) {
     return;
   }
   try {
-    await loadAlerts({ fill: false });
-    if (seq !== state.placeSeq) return;
     if (options.persist !== false) {
       await api("/api/location", {
         method: "POST",
@@ -373,6 +371,8 @@ async function selectPlace(place, options = {}) {
         body: JSON.stringify({ place: place.name, latitude: place.latitude, longitude: place.longitude }),
       });
     }
+    if (seq !== state.placeSeq) return;
+    await loadAlerts({ fill: false, seq });
   } catch (err) {
     if (seq !== state.placeSeq) return;
     banner(`Weather loaded. ${err.message}`);
@@ -385,8 +385,10 @@ async function currentPrefs() {
 }
 
 async function loadAlerts(options = {}) {
+  const seq = options.seq ?? state.placeSeq;
   const query = state.place ? `?lat=${state.place.latitude}&lon=${state.place.longitude}` : "";
   const data = await api("/api/alerts" + query);
+  if (seq !== state.placeSeq) return;
   state.alertCount = data.alerts.length;
   renderAlerts($("command-alerts"), data.alerts);
   renderAlerts($("alert-list"), data.alerts);
@@ -430,9 +432,15 @@ async function loadCities() {
 }
 
 async function loadHazards() {
-  state.hazards = await api("/api/hazards");
-  state.radar = await api("/api/radar");
-  state.satellite = await api("/api/satellite");
+  const [hazards, radar, satellite] = await Promise.allSettled([
+    api("/api/hazards"),
+    api("/api/radar"),
+    api("/api/satellite"),
+  ]);
+  if (hazards.status === "fulfilled") state.hazards = hazards.value;
+  if (radar.status === "fulfilled") state.radar = radar.value;
+  if (satellite.status === "fulfilled") state.satellite = satellite.value;
+  if (hazards.status === "rejected" && !state.hazards) throw hazards.reason;
 }
 
 async function loadMonitor() {
@@ -440,7 +448,12 @@ async function loadMonitor() {
   renderFeed($("monitor-feed"), overview.feed);
   const box = $("hazard-board");
   box.replaceChildren();
-  await loadHazards();
+  try {
+    await loadHazards();
+  } catch (err) {
+    box.append(el("p", "empty", err.message));
+  }
+  if (!state.hazards) return;
   const quakes = state.hazards.earthquakes;
   box.append(el("div", "meta", `${quakes.data.source} · ${quakes.data.retrieved_at}${quakes.stale ? " · stale cache" : ""}`));
   (quakes.data.items || []).slice(0, 8).forEach((quake) => {
@@ -749,7 +762,7 @@ async function boot() {
 }
 boot();
 setInterval(() => {
-  if (state.place) selectPlace(state.place, { quiet: true, persist: false }).catch(() => {});
+  if (state.place) selectPlace(state.place, { quiet: true, persist: true }).catch(() => {});
   loadHazards().then(() => {
     drawMap("map-command");
     if (state.maps["map-full"]) drawMap("map-full");
