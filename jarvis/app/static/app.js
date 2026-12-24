@@ -6,6 +6,7 @@ const state = {
   layers: { weather: true, quakes: true, events: true, radar: false, satellite: false },
   alertCount: 0,
   placeSeq: 0,
+  alertSeq: 0,
   prefsDirty: false,
   bannerKind: null,
   radarError: null,
@@ -402,9 +403,10 @@ async function currentPrefs() {
 
 async function loadAlerts(options = {}) {
   const seq = options.seq ?? state.placeSeq;
+  const alertSeq = ++state.alertSeq;
   const query = state.place ? `?lat=${state.place.latitude}&lon=${state.place.longitude}` : "";
   const data = await api("/api/alerts" + query);
-  if (seq !== state.placeSeq) return;
+  if (seq !== state.placeSeq || alertSeq !== state.alertSeq) return;
   state.alertCount = data.alerts.length;
   renderAlerts($("command-alerts"), data.alerts);
   renderAlerts($("alert-list"), data.alerts);
