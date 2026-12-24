@@ -42,7 +42,7 @@ async def complete(task: str, facts: dict) -> dict:
             {"role": "system", "content": SYSTEM},
             {
                 "role": "user",
-                "content": task + "\n\nFACTS:\n" + json.dumps(facts, ensure_ascii=False)[:24000],
+                "content": task + "\n\nFACTS:\n" + json.dumps(facts, ensure_ascii=False),
             },
         ],
     }
@@ -62,13 +62,19 @@ async def complete(task: str, facts: dict) -> dict:
             "engine": "Grok",
             "detail": f"Grok returned HTTP {response.status_code}.",
         }
-    body = response.json()
-    text = (((body.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
-    if not text.strip():
+    try:
+        body = response.json()
+        choices = body.get("choices") if isinstance(body, dict) else None
+        message = (choices or [{}])[0].get("message") if choices else None
+        text = (message or {}).get("content") or ""
+        model = body.get("model") if isinstance(body, dict) else None
+    except Exception:
+        return {"available": False, "engine": "Grok", "detail": "Grok returned a response that could not be read."}
+    if not str(text).strip():
         return {"available": False, "engine": "Grok", "detail": "Grok returned an empty response."}
     return {
         "available": True,
         "engine": "Grok",
-        "model": body.get("model") or model_name(),
-        "text": text.strip(),
+        "model": model or model_name(),
+        "text": str(text).strip(),
     }

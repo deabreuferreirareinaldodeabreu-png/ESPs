@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import datetime, timedelta, timezone
 
 from app.http import FetchError, fetch
 from app.textutil import now_iso
@@ -46,6 +46,27 @@ async def earthquakes(min_magnitude: float = 2.5) -> dict:
     }
 
 
+def _point(coords) -> tuple[float | None, float | None]:
+    """Return a representative lon/lat from an EONET point or polygon."""
+    points: list[tuple[float, float]] = []
+
+    def walk(node) -> None:
+        if not isinstance(node, list) or not node:
+            return
+        if len(node) >= 2 and isinstance(node[0], (int, float)) and isinstance(node[1], (int, float)):
+            points.append((float(node[0]), float(node[1])))
+            return
+        for child in node:
+            walk(child)
+
+    walk(coords)
+    if not points:
+        return None, None
+    lon = sum(point[0] for point in points) / len(points)
+    lat = sum(point[1] for point in points) / len(points)
+    return lon, lat
+
+
 async def natural_events() -> dict:
     url = "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=40"
     response = await fetch(url, source="NASA EONET", accept="application/json")
@@ -53,11 +74,7 @@ async def natural_events() -> dict:
     for event in response.json().get("events") or []:
         categories = [item.get("title") for item in event.get("categories") or [] if item.get("title")]
         geometry = (event.get("geometry") or [{}])[-1]
-        coords = geometry.get("coordinates") or [None, None]
-        # EONET points are [lon, lat]; polygons are nested. Keep a point only when the pair is numeric.
-        lon = lat = None
-        if isinstance(coords, list) and len(coords) >= 2 and isinstance(coords[0], (int, float)):
-            lon, lat = coords[0], coords[1]
+        lon, lat = _point(geometry.get("coordinates"))
         items.append(
             {
                 "id": event.get("id"),
@@ -111,7 +128,7 @@ async def satellite_layer() -> dict:
     chosen_layer = None
     for layer in layers:
         for offset in range(0, 16):
-            day = (date.today() - timedelta(days=offset)).isoformat()
+            day = (datetime.now(timezone.utc).date() - timedelta(days=offset)).isoformat()
             url = (
                 "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/"
                 f"{layer}/default/{day}/GoogleMapsCompatible_Level9/2/1/1.jpg"

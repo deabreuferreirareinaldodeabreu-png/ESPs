@@ -36,6 +36,12 @@ class AskRequest(BaseModel):
     place: str | None = None
 
 
+class LocationRequest(BaseModel):
+    place: str = Field(min_length=1, max_length=120)
+    latitude: float
+    longitude: float
+
+
 class PreferenceRequest(BaseModel):
     rain_hours: float = Field(default=6, ge=1, le=48)
     rain_probability: float = Field(default=60, ge=0, le=100)
@@ -204,10 +210,12 @@ async def weather_for(lat: float, lon: float, place: str | None = None) -> dict:
     lat, lon = _coords(lat, lon)
     key = f"weather:{lat:.3f}:{lon:.3f}"
     try:
-        packed = await cached(key, 600, lambda: weather.forecast(lat, lon, place))
+        packed = await cached(key, 600, lambda: weather.forecast(lat, lon))
     except Exception as exc:
         raise HTTPException(502, f"Weather retrieval failed: {type(exc).__name__}") from exc
-    return packed
+    data = dict(packed["data"])
+    data["place"] = place
+    return {**packed, "data": data}
 
 
 @app.get("/api/air")
@@ -264,21 +272,51 @@ async def write_preferences(payload: PreferenceRequest) -> dict:
     value = payload.model_dump()
     if value.get("latitude") is not None and value.get("longitude") is not None:
         _coords(value["latitude"], value["longitude"])
+    # Keep a previously saved place when the operator only changes thresholds.
+    stored = db.get_preferences()
+    if value.get("latitude") is None and stored.get("latitude") is not None:
+        value["place"] = stored.get("place")
+        value["latitude"] = stored.get("latitude")
+        value["longitude"] = stored.get("longitude")
     db.save_preferences(value)
-    return {"preferences": value}
+    return {"preferences": {**DEFAULTS, **value}}
+
+
+@app.post("/api/location")
+async def save_location(payload: LocationRequest) -> dict:
+    _coords(payload.latitude, payload.longitude)
+    stored = {**DEFAULTS, **db.get_preferences()}
+    stored["place"] = payload.place[:120]
+    stored["latitude"] = payload.latitude
+    stored["longitude"] = payload.longitude
+    db.save_preferences(stored)
+    return {"preferences": stored}
 
 
 @app.get("/api/alerts")
 async def alerts(lat: float | None = None, lon: float | None = None) -> dict:
     prefs = {**DEFAULTS, **db.get_preferences()}
     weather_data = None
+    quakes = None
+    errors = []
     if lat is not None and lon is not None:
         lat, lon = _coords(lat, lon)
-        packed = await cached(f"weather:{lat:.3f}:{lon:.3f}", 600, lambda: weather.forecast(lat, lon))
-        weather_data = packed["data"]
-    quakes = (await cached("hazards:quakes", 300, hazards.earthquakes))["data"]
+        try:
+            packed = await cached(f"weather:{lat:.3f}:{lon:.3f}", 600, lambda: weather.forecast(lat, lon))
+            weather_data = packed["data"]
+        except Exception as exc:
+            errors.append(f"Weather unavailable for alerts: {type(exc).__name__}")
+    try:
+        quakes = (await cached("hazards:quakes", 300, hazards.earthquakes))["data"]
+    except Exception as exc:
+        errors.append(f"Earthquake feed unavailable: {type(exc).__name__}")
     items = evaluate(prefs, weather_data, quakes, db.list_feed(limit=40))
-    return {"alerts": items, "preferences": prefs, "generated_at": __import__("app.textutil", fromlist=["now_iso"]).now_iso()}
+    return {
+        "alerts": items,
+        "preferences": prefs,
+        "errors": errors,
+        "generated_at": __import__("app.textutil", fromlist=["now_iso"]).now_iso(),
+    }
 
 
 @app.get("/api/engine")
@@ -287,20 +325,10 @@ async def engine_status() -> dict:
 
 
 async def _fact_pack(lat: float | None, lon: float | None, place: str | None) -> dict:
-    facts: dict = {
-        "feed": db.mixed_feed(8),
-        "reports": db.list_reports(3),
-    }
-    try:
-        facts["hazards"] = {
-            "earthquakes": (await cached("hazards:quakes", 300, hazards.earthquakes))["data"],
-            "events": (await cached("hazards:eonet", 600, hazards.natural_events))["data"],
-        }
-    except Exception as exc:
-        facts["hazards_error"] = type(exc).__name__
+    facts: dict = {}
     if lat is not None and lon is not None and weather.valid_coords(lat, lon):
         try:
-            packed = await cached(f"weather:{lat:.3f}:{lon:.3f}", 600, lambda: weather.forecast(lat, lon, place))
+            packed = await cached(f"weather:{lat:.3f}:{lon:.3f}", 600, lambda: weather.forecast(lat, lon))
             weather_data = packed["data"]
             facts["weather"] = {
                 "place": place,
@@ -316,6 +344,27 @@ async def _fact_pack(lat: float | None, lon: float | None, place: str | None) ->
             }
         except Exception as exc:
             facts["weather_error"] = type(exc).__name__
+    facts["feed"] = db.mixed_feed(8)
+    facts["reports"] = db.list_reports(3)
+    try:
+        quakes = (await cached("hazards:quakes", 300, hazards.earthquakes))["data"]
+        events = (await cached("hazards:eonet", 600, hazards.natural_events))["data"]
+        facts["hazards"] = {
+            "earthquakes": {
+                "source": quakes.get("source"),
+                "retrieved_at": quakes.get("retrieved_at"),
+                "count": quakes.get("count"),
+                "items": (quakes.get("items") or [])[:8],
+            },
+            "events": {
+                "source": events.get("source"),
+                "retrieved_at": events.get("retrieved_at"),
+                "count": events.get("count"),
+                "items": (events.get("items") or [])[:8],
+            },
+        }
+    except Exception as exc:
+        facts["hazards_error"] = type(exc).__name__
     return facts
 
 

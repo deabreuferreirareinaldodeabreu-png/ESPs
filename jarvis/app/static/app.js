@@ -5,6 +5,8 @@ const state = {
   maps: {},
   layers: { weather: true, quakes: true, events: true, radar: false, satellite: false },
   alertCount: 0,
+  placeSeq: 0,
+  prefsDirty: false,
   radar: null,
   satellite: null,
   cities: [],
@@ -68,7 +70,7 @@ function setView(name) {
   if (name === "map" || name === "command") setTimeout(() => Object.values(state.maps).forEach((map) => map.invalidateSize()), 50);
   if (name === "weather") renderWeatherBoard();
   if (name === "monitor") loadMonitor();
-  if (name === "alerts") loadAlerts();
+  if (name === "alerts") loadAlerts({ fill: !state.prefsDirty });
   if (name === "engine") loadEngine();
   if (name === "reports") loadReports();
   if (name === "map") loadCities();
@@ -93,6 +95,15 @@ function clearOverlays(map) {
   map._jarvis.overlays = [];
 }
 
+function popup(lines) {
+  const box = document.createElement("div");
+  lines.forEach((line, index) => {
+    if (index) box.append(document.createElement("br"));
+    box.append(document.createTextNode(line == null ? "" : String(line)));
+  });
+  return box;
+}
+
 function drawMap(id) {
   const map = ensureMap(id);
   clearOverlays(map);
@@ -101,9 +112,10 @@ function drawMap(id) {
       radius: 8, color: "#3ee0ff", fillColor: "#3ee0ff", fillOpacity: 0.8,
     });
     const current = state.weather && state.weather.current;
-    marker.bindPopup(
-      `${state.place.name}<br>${current ? `${current.condition}, ${num(current.temperature_c)}°C` : "Weather loading"}`
-    );
+    marker.bindPopup(popup([
+      state.place.name,
+      current ? `${current.condition}, ${num(current.temperature_c)}°C` : "Weather loading",
+    ]));
     map._jarvis.markers.addLayer(marker);
     map.setView([state.place.latitude, state.place.longitude], Math.max(map.getZoom(), 4));
   }
@@ -112,7 +124,11 @@ function drawMap(id) {
       const marker = L.circleMarker([city.latitude, city.longitude], {
         radius: 6, color: "#3d8bff", fillOpacity: 0.7,
       });
-      marker.bindPopup(`${city.name}<br>${city.condition}, ${num(city.temperature_c)}°C<br>Open-Meteo ${city.time_local || ""}`);
+      marker.bindPopup(popup([
+        city.name,
+        `${city.condition}, ${num(city.temperature_c)}°C`,
+        `Open-Meteo ${city.time_local || ""}`,
+      ]));
       marker.on("click", () => selectPlace(city));
       map._jarvis.markers.addLayer(marker);
     });
@@ -125,7 +141,7 @@ function drawMap(id) {
         color: "#f0c36a",
         fillOpacity: 0.45,
       });
-      marker.bindPopup(`M${quake.magnitude} ${quake.place}<br>USGS`);
+      marker.bindPopup(popup([`M${quake.magnitude} ${quake.place || ""}`, "USGS"]));
       map._jarvis.markers.addLayer(marker);
     });
   }
@@ -135,17 +151,27 @@ function drawMap(id) {
       const marker = L.circleMarker([event.latitude, event.longitude], {
         radius: 6, color: "#ff7a8a", fillOpacity: 0.55,
       });
-      marker.bindPopup(`${event.title}<br>${(event.categories || []).join(", ")}<br>NASA EONET`);
+      marker.bindPopup(popup([event.title || "", (event.categories || []).join(", "), "NASA EONET"]));
       map._jarvis.markers.addLayer(marker);
     });
   }
   if (state.layers.radar && state.radar && state.radar.data.tile_template) {
-    const layer = L.tileLayer(state.radar.data.tile_template, { opacity: 0.55, attribution: "RainViewer" });
+    const layer = L.tileLayer(state.radar.data.tile_template, {
+      opacity: 0.55,
+      attribution: "RainViewer",
+      maxNativeZoom: 7,
+      maxZoom: 12,
+    });
     layer.addTo(map);
     map._jarvis.overlays.push(layer);
   }
   if (state.layers.satellite && state.satellite && state.satellite.data.available) {
-    const layer = L.tileLayer(state.satellite.data.tile_template, { opacity: 0.85, attribution: "NASA GIBS" });
+    const layer = L.tileLayer(state.satellite.data.tile_template, {
+      opacity: 0.85,
+      attribution: "NASA GIBS",
+      maxNativeZoom: 9,
+      maxZoom: 12,
+    });
     layer.addTo(map);
     map._jarvis.overlays.push(layer);
   }
@@ -311,33 +337,45 @@ function renderAlerts(target, alerts) {
   });
 }
 
-async function selectPlace(place) {
+async function selectPlace(place, options = {}) {
+  const seq = ++state.placeSeq;
   state.place = {
     name: place.name,
     latitude: place.latitude,
     longitude: place.longitude,
   };
-  banner("Loading live weather…");
+  if (!options.quiet) banner("Loading live weather…");
   try {
     const packed = await api(`/api/weather?lat=${place.latitude}&lon=${place.longitude}&place=${encodeURIComponent(place.name)}`);
+    if (seq !== state.placeSeq) return;
     state.weather = packed.data;
     if (packed.stale) banner(packed.error || "Showing cached weather.");
-    else banner("");
+    else if (!options.quiet) banner("");
     $("link-state").textContent = packed.stale ? "Weather cache" : "Link online";
     renderCommandWeather();
     renderWeatherBoard();
     renderKpis();
     drawMap("map-command");
     if (state.maps["map-full"]) drawMap("map-full");
-    await loadAlerts();
-    await api("/api/preferences", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...(await currentPrefs()), place: place.name, latitude: place.latitude, longitude: place.longitude }),
-    });
   } catch (err) {
+    if (seq !== state.placeSeq) return;
     banner(err.message);
     $("link-state").textContent = "Weather unavailable";
+    return;
+  }
+  try {
+    await loadAlerts({ fill: false });
+    if (seq !== state.placeSeq) return;
+    if (options.persist !== false) {
+      await api("/api/location", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ place: place.name, latitude: place.latitude, longitude: place.longitude }),
+      });
+    }
+  } catch (err) {
+    if (seq !== state.placeSeq) return;
+    banner(`Weather loaded. ${err.message}`);
   }
 }
 
@@ -346,7 +384,7 @@ async function currentPrefs() {
   return data.preferences;
 }
 
-async function loadAlerts() {
+async function loadAlerts(options = {}) {
   const query = state.place ? `?lat=${state.place.latitude}&lon=${state.place.longitude}` : "";
   const data = await api("/api/alerts" + query);
   state.alertCount = data.alerts.length;
@@ -354,7 +392,8 @@ async function loadAlerts() {
   renderAlerts($("alert-list"), data.alerts);
   $("alert-count").textContent = `${data.alerts.length} active`;
   $("alert-updated").textContent = data.generated_at;
-  fillPrefs(data.preferences);
+  if (options.fill !== false && !state.prefsDirty) fillPrefs(data.preferences);
+  if (data.errors && data.errors.length) banner(data.errors.join(" "));
   if (data.preferences.browser_notifications && Notification.permission === "granted") {
     data.alerts.forEach((alert) => {
       if (state.seenAlerts.has(alert.id)) return;
@@ -401,7 +440,7 @@ async function loadMonitor() {
   renderFeed($("monitor-feed"), overview.feed);
   const box = $("hazard-board");
   box.replaceChildren();
-  if (!state.hazards) await loadHazards();
+  await loadHazards();
   const quakes = state.hazards.earthquakes;
   box.append(el("div", "meta", `${quakes.data.source} · ${quakes.data.retrieved_at}${quakes.stale ? " · stale cache" : ""}`));
   (quakes.data.items || []).slice(0, 8).forEach((quake) => {
@@ -457,12 +496,44 @@ async function loadReports() {
 
 async function showReport(id) {
   const report = await api(`/api/reports/${id}`);
+  const detail = report.body || {};
   $("report-title").textContent = report.title;
-  $("report-confidence").textContent = report.body.confidence_label || "";
+  $("report-confidence").textContent = detail.confidence_label || "";
   const body = $("report-body");
   body.replaceChildren();
-  body.append(el("p", "bluf", report.body.bluf || ""));
-  (report.body.judgments || []).forEach((item) => body.append(el("p", "", `${item.confidence}: ${item.text}`)));
+  const wrap = el("div", "report");
+  wrap.append(el("p", "bluf", detail.bluf || ""));
+  const section = (title, nodes) => {
+    wrap.append(el("h3", "", title));
+    if (!nodes.length) wrap.append(el("p", "empty", "None in this assessment."));
+    nodes.forEach((node) => wrap.append(node));
+  };
+  section("Key judgments", (detail.judgments || []).map((item) => el("p", "", `${item.confidence}: ${item.text}`)));
+  const findings = (items) => (items || []).map((item) => {
+    const row = el("div", "finding");
+    row.append(el("div", "status", (item.status || "").replace("_", " ")));
+    row.append(el("div", "", item.claim || ""));
+    row.append(el("div", "meta", (item.publishers || []).join(", ")));
+    return row;
+  });
+  section("Corroborated findings", findings(detail.corroborated));
+  section("Contested figures", findings(detail.contested));
+  section("Single-source items", findings(detail.unconfirmed));
+  section("Timeline", (detail.timeline || []).map((item) => {
+    const row = el("div", "item");
+    row.append(safeLink(item.url, item.title || ""));
+    row.append(el("div", "meta", `${item.publisher || ""} · ${item.when || ""}`));
+    return row;
+  }));
+  section("Collection gaps", (detail.gaps || []).map((gap) => el("p", "", gap)));
+  section("Method", detail.method ? [el("p", "", detail.method)] : []);
+  section("Source register", (detail.sources || []).slice(0, 20).map((item) => {
+    const row = el("div", "item");
+    row.append(safeLink(item.url, item.title || ""));
+    row.append(el("div", "meta", `${item.publisher || ""} · ${item.source || ""}`));
+    return row;
+  }));
+  body.append(wrap);
 }
 
 async function pollMission(id) {
@@ -546,7 +617,12 @@ $("alert-form").addEventListener("submit", async (event) => {
   }
   await api("/api/preferences", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
   $("pref-status").textContent = "Thresholds saved.";
-  await loadAlerts();
+  state.prefsDirty = false;
+  await loadAlerts({ fill: true });
+});
+
+$("alert-form").addEventListener("input", () => {
+  state.prefsDirty = true;
 });
 
 $("run-briefing").addEventListener("click", async () => {
@@ -631,27 +707,51 @@ window.addEventListener("online", () => {
 async function boot() {
   ensureMap("map-command");
   ensureMap("map-full");
+  let prefs = {};
   try {
-    const prefs = await currentPrefs();
+    prefs = await currentPrefs();
     fillPrefs(prefs);
-    await loadEngine();
-    const overview = await api("/api/overview");
-    renderFeed($("command-feed"), overview.feed);
-    await loadHazards();
-    await loadCities();
-    drawMap("map-command");
-    if (prefs.latitude != null && prefs.longitude != null) {
-      await selectPlace({ name: prefs.place || "Saved location", latitude: prefs.latitude, longitude: prefs.longitude });
-    } else {
-      await loadAlerts();
-      renderKpis();
-    }
   } catch (err) {
     banner(err.message);
-    $("link-state").textContent = "Startup retrieval failed";
+  }
+  try {
+    await loadEngine();
+  } catch (err) {
+    banner(err.message);
+  }
+  try {
+    const overview = await api("/api/overview");
+    renderFeed($("command-feed"), overview.feed);
+  } catch (err) {
+    banner(err.message);
+  }
+  try {
+    await loadHazards();
+  } catch (err) {
+    banner(err.message);
+  }
+  try {
+    await loadCities();
+  } catch (err) {
+    banner(err.message);
+  }
+  drawMap("map-command");
+  if (prefs.latitude != null && prefs.longitude != null) {
+    await selectPlace({ name: prefs.place || "Saved location", latitude: prefs.latitude, longitude: prefs.longitude });
+  } else {
+    try {
+      await loadAlerts();
+    } catch (err) {
+      banner(err.message);
+    }
+    renderKpis();
   }
 }
 boot();
 setInterval(() => {
-  if (state.place) selectPlace(state.place).catch(() => {});
+  if (state.place) selectPlace(state.place, { quiet: true, persist: false }).catch(() => {});
+  loadHazards().then(() => {
+    drawMap("map-command");
+    if (state.maps["map-full"]) drawMap("map-full");
+  }).catch(() => {});
 }, 10 * 60 * 1000);

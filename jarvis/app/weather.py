@@ -391,8 +391,19 @@ async def official_alerts(lat: float, lon: float) -> dict:
     }
 
 
+def year_earlier(local_date: str) -> str:
+    current = datetime.fromisoformat(local_date).date()
+    try:
+        return current.replace(year=current.year - 1).isoformat()
+    except ValueError:
+        return current.replace(year=current.year - 1, day=28).isoformat()
+
+
 async def historical_comparison(lat: float, lon: float, today: dict | None) -> dict:
-    target = (datetime.now(timezone.utc) - timedelta(days=365)).date().isoformat()
+    local_date = (today or {}).get("date")
+    if not local_date:
+        return {"available": False, "detail": "No local forecast date was available for the comparison."}
+    target = year_earlier(local_date)
     url = (
         "https://archive-api.open-meteo.com/v1/archive?"
         f"latitude={lat}&longitude={lon}&start_date={target}&end_date={target}"

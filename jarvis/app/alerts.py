@@ -28,7 +28,7 @@ def evaluate(prefs: dict, weather: dict | None, quakes: dict | None, feed: list[
         hours = rain.get("hours_until")
         probability = rain.get("probability_percent")
         if rain.get("occurring_now"):
-            alerts.append(_alert("rain", "Precipitation is indicated now", "Open-Meteo current precipitation is at least 0.1 mm."))
+            alerts.append(_alert("rain", "Precipitation is indicated now", "Open-Meteo current precipitation is at least 0.1 mm.", key="rain-now"))
         elif rain.get("expected") and hours is not None and hours <= float(prefs["rain_hours"]):
             if probability is None or probability >= float(prefs["rain_probability"]):
                 alerts.append(
@@ -37,6 +37,7 @@ def evaluate(prefs: dict, weather: dict | None, quakes: dict | None, feed: list[
                         f"Rainfall expected at {rain.get('time_local')}",
                         f"Forecast precipitation {rain.get('precipitation_mm')} mm"
                         + (f", probability {probability}%." if probability is not None else "."),
+                        key=f"rain-{rain.get('time_local')}",
                     )
                 )
 
@@ -49,10 +50,11 @@ def evaluate(prefs: dict, weather: dict | None, quakes: dict | None, feed: list[
                     item.get("event") or "Official weather alert",
                     item.get("headline") or item.get("area") or "NWS alert",
                     source="NWS",
+                    key=f"nws-{item.get('event')}-{item.get('onset')}",
                 )
             )
         for signal in weather.get("model_signals") or []:
-            alerts.append(_alert("weather", signal.get("label") or "Model weather signal", "Model signal, not an official warning.", source="Open-Meteo"))
+            alerts.append(_alert("weather", signal.get("label") or "Model weather signal", "Model signal, not an official warning.", source="Open-Meteo", key=f"model-{signal.get('kind')}"))
 
     if weather and prefs.get("notify_temperature"):
         delta = ((weather.get("history") or {}).get("max_temp_delta_c"))
@@ -64,6 +66,7 @@ def evaluate(prefs: dict, weather: dict | None, quakes: dict | None, feed: list[
                     f"Forecast high differs from last year by {delta}°C",
                     "Compared with the Open-Meteo archive for the same calendar date one year earlier.",
                     source="Open-Meteo",
+                    key="temperature-year",
                 )
             )
 
@@ -77,6 +80,7 @@ def evaluate(prefs: dict, weather: dict | None, quakes: dict | None, feed: list[
                         f"M{item.get('magnitude')} {item.get('place')}",
                         "USGS earthquake feed.",
                         source="USGS",
+                        key=f"quake-{item.get('id')}",
                     )
                 )
                 if len([alert for alert in alerts if alert["kind"] == "earthquake"]) >= 5:
@@ -87,9 +91,9 @@ def evaluate(prefs: dict, weather: dict | None, quakes: dict | None, feed: list[
             title = item.get("title") or ""
             desk = item.get("desk")
             if prefs.get("notify_technology") and desk == "technology" and _major(title):
-                alerts.append(_alert("technology", title, item.get("publisher") or "Watchfloor", source=item.get("source")))
+                alerts.append(_alert("technology", title, item.get("publisher") or "Watchfloor", source=item.get("source"), key=f"tech-{item.get('id') or title}"))
             elif prefs.get("notify_world") and desk in {"science", "aerospace"} and _major(title):
-                alerts.append(_alert("world", title, item.get("publisher") or "Watchfloor", source=item.get("source")))
+                alerts.append(_alert("world", title, item.get("publisher") or "Watchfloor", source=item.get("source"), key=f"world-{item.get('id') or title}"))
             if len([alert for alert in alerts if alert["kind"] in {"technology", "world"}]) >= 4:
                 break
     return alerts
@@ -101,9 +105,9 @@ def _major(title: str) -> bool:
     return any(key in lowered for key in keys)
 
 
-def _alert(kind: str, title: str, detail: str, source: str = "JARVIS") -> dict:
+def _alert(kind: str, title: str, detail: str, source: str = "JARVIS", key: str | None = None) -> dict:
     return {
-        "id": stable_id(kind, title, detail),
+        "id": stable_id(kind, key or title),
         "kind": kind,
         "title": title,
         "detail": detail,
