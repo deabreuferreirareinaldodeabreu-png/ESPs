@@ -273,24 +273,25 @@ async def write_preferences(payload: PreferenceRequest) -> dict:
     if value.get("latitude") is not None and value.get("longitude") is not None:
         _coords(value["latitude"], value["longitude"])
     # Keep a previously saved place when the operator only changes thresholds.
-    stored = db.get_preferences()
-    if value.get("latitude") is None and stored.get("latitude") is not None:
-        value["place"] = stored.get("place")
-        value["latitude"] = stored.get("latitude")
-        value["longitude"] = stored.get("longitude")
-    db.save_preferences(value)
-    return {"preferences": {**DEFAULTS, **value}}
+    # Threshold saves must not carry a stale copy of the saved location.
+    value.pop("place", None)
+    value.pop("latitude", None)
+    value.pop("longitude", None)
+    stored = db.update_preferences(value)
+    return {"preferences": {**DEFAULTS, **stored}}
 
 
 @app.post("/api/location")
 async def save_location(payload: LocationRequest) -> dict:
     _coords(payload.latitude, payload.longitude)
-    stored = {**DEFAULTS, **db.get_preferences()}
-    stored["place"] = payload.place[:120]
-    stored["latitude"] = payload.latitude
-    stored["longitude"] = payload.longitude
-    db.save_preferences(stored)
-    return {"preferences": stored}
+    stored = db.update_preferences(
+        {
+            "place": payload.place[:120],
+            "latitude": payload.latitude,
+            "longitude": payload.longitude,
+        }
+    )
+    return {"preferences": {**DEFAULTS, **stored}}
 
 
 @app.get("/api/alerts")

@@ -7,6 +7,9 @@ const state = {
   alertCount: 0,
   placeSeq: 0,
   prefsDirty: false,
+  bannerKind: null,
+  radarError: null,
+  satelliteError: null,
   radar: null,
   satellite: null,
   cities: [],
@@ -52,15 +55,17 @@ async function api(path, options) {
   return data;
 }
 
-function banner(text) {
+function banner(text, kind = "general") {
   const node = $("banner");
   if (!text) {
     node.hidden = true;
     node.textContent = "";
+    state.bannerKind = null;
     return;
   }
   node.hidden = false;
   node.textContent = text;
+  state.bannerKind = kind;
 }
 
 function setView(name) {
@@ -349,8 +354,8 @@ async function selectPlace(place, options = {}) {
     const packed = await api(`/api/weather?lat=${place.latitude}&lon=${place.longitude}&place=${encodeURIComponent(place.name)}`);
     if (seq !== state.placeSeq) return;
     state.weather = packed.data;
-    if (packed.stale) banner(packed.error || "Showing cached weather.");
-    else banner("");
+    if (packed.stale) banner(packed.error || "Showing cached weather.", "weather");
+    else if (!options.quiet || state.bannerKind === "weather") banner("");
     $("link-state").textContent = packed.stale ? "Weather cache" : "Link online";
     renderCommandWeather();
     renderWeatherBoard();
@@ -359,23 +364,29 @@ async function selectPlace(place, options = {}) {
     if (state.maps["map-full"]) drawMap("map-full");
   } catch (err) {
     if (seq !== state.placeSeq) return;
-    banner(err.message);
+    banner(err.message, "weather");
     $("link-state").textContent = "Weather unavailable";
     return;
   }
-  try {
-    if (options.persist !== false) {
+  if (options.persist !== false) {
+    try {
+      if (seq !== state.placeSeq) return;
       await api("/api/location", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ place: place.name, latitude: place.latitude, longitude: place.longitude }),
       });
+    } catch (err) {
+      if (seq !== state.placeSeq) return;
+      banner(`Weather loaded. ${err.message}`, "weather");
     }
-    if (seq !== state.placeSeq) return;
+  }
+  if (seq !== state.placeSeq) return;
+  try {
     await loadAlerts({ fill: false, seq });
   } catch (err) {
     if (seq !== state.placeSeq) return;
-    banner(`Weather loaded. ${err.message}`);
+    banner(`Weather loaded. ${err.message}`, "weather");
   }
 }
 
@@ -438,8 +449,18 @@ async function loadHazards() {
     api("/api/satellite"),
   ]);
   if (hazards.status === "fulfilled") state.hazards = hazards.value;
-  if (radar.status === "fulfilled") state.radar = radar.value;
-  if (satellite.status === "fulfilled") state.satellite = satellite.value;
+  if (radar.status === "fulfilled") {
+    state.radar = radar.value;
+    state.radarError = null;
+  } else if (!state.radar) {
+    state.radarError = radar.reason?.message || "Radar retrieval failed.";
+  }
+  if (satellite.status === "fulfilled") {
+    state.satellite = satellite.value;
+    state.satelliteError = null;
+  } else if (!state.satellite) {
+    state.satelliteError = satellite.reason?.message || "Satellite retrieval failed.";
+  }
   if (hazards.status === "rejected" && !state.hazards) throw hazards.reason;
 }
 
@@ -599,10 +620,13 @@ document.querySelectorAll("[data-layer]").forEach((btn) => {
     drawMap("map-full");
     const notes = ["Basemap © OpenStreetMap contributors."];
     if (state.layers.radar && state.radar) notes.push(state.radar.data.note);
+    else if (state.layers.radar && state.radarError) notes.push(state.radarError);
     if (state.layers.satellite && state.satellite) {
       notes.push(state.satellite.data.available
         ? `Satellite imagery ${state.satellite.data.date} from NASA GIBS. ${state.satellite.data.note}`
         : state.satellite.data.detail);
+    } else if (state.layers.satellite && state.satelliteError) {
+      notes.push(state.satelliteError);
     }
     $("map-note").textContent = notes.join(" ");
   });
@@ -762,7 +786,7 @@ async function boot() {
 }
 boot();
 setInterval(() => {
-  if (state.place) selectPlace(state.place, { quiet: true, persist: true }).catch(() => {});
+  if (state.place) selectPlace(state.place, { quiet: true, persist: false }).catch(() => {});
   loadHazards().then(() => {
     drawMap("map-command");
     if (state.maps["map-full"]) drawMap("map-full");

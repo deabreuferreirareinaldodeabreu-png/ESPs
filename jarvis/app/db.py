@@ -364,6 +364,24 @@ def save_preferences(value: dict) -> None:
     )
 
 
+def update_preferences(fields: dict) -> dict:
+    """Merge fields into the stored preference document under the database lock."""
+    conn = connect()
+    with _LOCK:
+        row = conn.execute("SELECT value_json FROM preferences WHERE key='operator'").fetchone()
+        current = json.loads(row["value_json"]) if row else {}
+        current.update(fields)
+        conn.execute(
+            """
+            INSERT INTO preferences (key, value_json) VALUES ('operator', ?)
+            ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json
+            """,
+            (json.dumps(current),),
+        )
+        conn.commit()
+    return current
+
+
 def overview_counts() -> dict:
     missions = _query("SELECT COUNT(*) AS n FROM missions")[0]["n"]
     reports = _query("SELECT COUNT(*) AS n FROM reports")[0]["n"]
