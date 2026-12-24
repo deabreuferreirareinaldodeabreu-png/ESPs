@@ -106,6 +106,10 @@ def init_db() -> None:
                 desk TEXT NOT NULL,
                 example TEXT
             );
+            CREATE TABLE IF NOT EXISTS preferences (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL
+            );
             CREATE INDEX IF NOT EXISTS idx_feed_desk ON feed_items(desk, collected_at);
             CREATE INDEX IF NOT EXISTS idx_events_mission ON events(mission_id, id);
             """
@@ -341,6 +345,41 @@ def list_health() -> list[dict]:
 
 def list_trends() -> list[dict]:
     return _query("SELECT term, score, desk, example, captured_at FROM trends ORDER BY score DESC")
+
+
+def get_preferences() -> dict:
+    rows = _query("SELECT value_json FROM preferences WHERE key='operator'")
+    if not rows:
+        return {}
+    return json.loads(rows[0]["value_json"])
+
+
+def save_preferences(value: dict) -> None:
+    _execute(
+        """
+        INSERT INTO preferences (key, value_json) VALUES ('operator', ?)
+        ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json
+        """,
+        (json.dumps(value),),
+    )
+
+
+def update_preferences(fields: dict) -> dict:
+    """Merge fields into the stored preference document under the database lock."""
+    conn = connect()
+    with _LOCK:
+        row = conn.execute("SELECT value_json FROM preferences WHERE key='operator'").fetchone()
+        current = json.loads(row["value_json"]) if row else {}
+        current.update(fields)
+        conn.execute(
+            """
+            INSERT INTO preferences (key, value_json) VALUES ('operator', ?)
+            ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json
+            """,
+            (json.dumps(current),),
+        )
+        conn.commit()
+    return current
 
 
 def overview_counts() -> dict:

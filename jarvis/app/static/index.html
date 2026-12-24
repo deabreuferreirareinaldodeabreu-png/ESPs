@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>JARVIS Intelligence</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%230c0e11'/><text x='16' y='22' text-anchor='middle' font-size='18' fill='%238eb4c4' font-family='monospace'>J</text></svg>">
+  <title>JARVIS Global Intelligence</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%2305070b'/><text x='16' y='22' text-anchor='middle' font-size='18' fill='%233ee0ff' font-family='monospace'>J</text></svg>">
+  <link rel="stylesheet" href="/static/vendor/leaflet.css">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
@@ -13,50 +14,138 @@
       <span class="mark">J</span>
       <div>
         <strong>JARVIS</strong>
-        <span>Intelligence Operations</span>
+        <span>Global Intelligence Command</span>
       </div>
     </div>
+    <form id="place-form" class="place-form">
+      <input id="place-query" maxlength="80" placeholder="Search any city" aria-label="Search any city">
+      <button type="submit">Locate</button>
+    </form>
     <div class="top-meta">
-      <span class="pill" id="watch-state">Watchfloor starting</span>
+      <span class="pill" id="link-state">Link online</span>
       <span class="clock" id="clock">--:--:-- UTC</span>
     </div>
   </header>
 
   <div class="shell">
-    <nav class="rail" aria-label="Desks">
-      <button class="nav-btn active" data-view="operations">Operations</button>
+    <nav class="rail" aria-label="Command modules">
+      <button class="nav-btn active" data-view="command">Command</button>
+      <button class="nav-btn" data-view="weather">Weather</button>
+      <button class="nav-btn" data-view="map">World Map</button>
+      <button class="nav-btn" data-view="monitor">Monitor</button>
+      <button class="nav-btn" data-view="alerts">Alerts</button>
+      <button class="nav-btn" data-view="engine">Grok Engine</button>
       <button class="nav-btn" data-view="research">Research</button>
-      <button class="nav-btn" data-view="watchfloor">Watchfloor</button>
-      <button class="nav-btn" data-view="companies">Companies</button>
-      <button class="nav-btn" data-view="science">Science &amp; Space</button>
-      <button class="nav-btn" data-view="trends">Trends</button>
       <button class="nav-btn" data-view="reports">Reports</button>
-      <button class="nav-btn" data-view="archive">Archive</button>
     </nav>
 
     <main>
-      <section class="view active" id="view-operations">
+      <p class="banner" id="banner" hidden></p>
+
+      <section class="view active" id="view-command">
         <div class="kpis" id="kpis"></div>
-        <div class="grid-2">
+        <div class="command-grid">
           <article class="panel">
-            <header><h2>Live collection</h2><span>Watchfloor</span></header>
-            <div id="ops-feed" class="stack"></div>
+            <header><h2>Local weather</h2><span id="wx-source">No location selected</span></header>
+            <div id="command-weather" class="pad"><p class="empty">Search a city to load live conditions.</p></div>
+          </article>
+          <article class="panel map-panel">
+            <header><h2>Global map</h2><span>Weather, quakes, events</span></header>
+            <div id="map-command" class="map"></div>
           </article>
           <article class="panel">
-            <header><h2>Source posture</h2><span id="source-count"></span></header>
-            <div id="ops-sources" class="source-grid"></div>
+            <header><h2>Active alerts</h2><span id="alert-count"></span></header>
+            <div id="command-alerts" class="stack"></div>
+          </article>
+          <article class="panel wide">
+            <header><h2>Verified watch</h2><span>Cited headlines</span></header>
+            <div id="command-feed" class="stack"></div>
+          </article>
+          <article class="panel wide">
+            <header><h2>Daily briefing</h2><span id="briefing-state">Grok</span></header>
+            <div id="briefing" class="pad"><p class="empty">Briefing has not been requested.</p></div>
+            <div class="pad"><button class="ghost" id="run-briefing">Generate briefing</button></div>
           </article>
         </div>
+      </section>
+
+      <section class="view" id="view-weather">
+        <article class="panel">
+          <header><h2>Meteorological intelligence</h2><span id="weather-updated"></span></header>
+          <div id="weather-board" class="pad"><p class="empty">Select a location to retrieve the forecast.</p></div>
+        </article>
+      </section>
+
+      <section class="view" id="view-map">
+        <article class="panel">
+          <header>
+            <h2>World map</h2>
+            <div class="filters">
+              <button class="filter active" data-layer="weather">Weather</button>
+              <button class="filter active" data-layer="quakes">Earthquakes</button>
+              <button class="filter active" data-layer="events">Disasters</button>
+              <button class="filter" data-layer="radar">Radar</button>
+              <button class="filter" data-layer="satellite">Satellite</button>
+            </div>
+          </header>
+          <div id="map-full" class="map tall"></div>
+          <p class="hint" id="map-note">Basemap © OpenStreetMap contributors. Weather © Open-Meteo.</p>
+        </article>
+        <article class="panel">
+          <header><h2>Reference cities</h2><span>Live Open-Meteo readings</span></header>
+          <div id="city-grid" class="city-grid"></div>
+        </article>
+      </section>
+
+      <section class="view" id="view-monitor">
         <div class="grid-2">
           <article class="panel">
-            <header><h2>Emerging signals</h2><span>Current watch</span></header>
-            <div id="ops-trends" class="chips"></div>
+            <header><h2>World monitor</h2><span>Headlines with publishers</span></header>
+            <div id="monitor-feed" class="stack"></div>
           </article>
           <article class="panel">
-            <header><h2>Recent missions</h2><span>History</span></header>
-            <div id="ops-missions" class="stack"></div>
+            <header><h2>Earth and environment</h2><span>USGS, EONET, air quality</span></header>
+            <div id="hazard-board" class="stack"></div>
           </article>
         </div>
+      </section>
+
+      <section class="view" id="view-alerts">
+        <article class="panel">
+          <header><h2>Alert thresholds</h2><span>Stored on this server</span></header>
+          <form id="alert-form" class="tasking">
+            <label>Rain window, hours <input id="rain_hours" type="number" min="1" max="48" step="1"></label>
+            <label>Rain probability % <input id="rain_probability" type="number" min="0" max="100"></label>
+            <label>Temperature change °C <input id="temp_change_c" type="number" min="1" max="25" step="0.5"></label>
+            <label>Earthquake magnitude <input id="quake_magnitude" type="number" min="2.5" max="9" step="0.1"></label>
+            <label class="check"><input id="notify_rain" type="checkbox"> Rain</label>
+            <label class="check"><input id="notify_weather" type="checkbox"> Severe weather</label>
+            <label class="check"><input id="notify_temperature" type="checkbox"> Temperature</label>
+            <label class="check"><input id="notify_quakes" type="checkbox"> Earthquakes</label>
+            <label class="check"><input id="notify_world" type="checkbox"> World events</label>
+            <label class="check"><input id="notify_technology" type="checkbox"> Technology</label>
+            <label class="check"><input id="browser_notifications" type="checkbox"> Browser notifications</label>
+            <button type="submit">Save thresholds</button>
+          </form>
+          <p class="hint" id="pref-status"></p>
+        </article>
+        <article class="panel">
+          <header><h2>Current alerts</h2><span id="alert-updated"></span></header>
+          <div id="alert-list" class="stack"></div>
+        </article>
+      </section>
+
+      <section class="view" id="view-engine">
+        <article class="panel">
+          <header><h2>Grok reasoning</h2><span id="engine-state"></span></header>
+          <form id="ask-form" class="tasking">
+            <label class="grow">Question
+              <input id="question" maxlength="400" placeholder="What changed in the latest retrieval?">
+            </label>
+            <button type="submit">Ask Grok</button>
+          </form>
+          <div id="answer" class="pad"><p class="empty">Answers use only the latest retrieved facts. The API key stays on the server.</p></div>
+        </article>
       </section>
 
       <section class="view" id="view-research">
@@ -64,7 +153,7 @@
           <header><h2>Research tasking</h2><span>Open source</span></header>
           <form id="mission-form" class="tasking">
             <label class="grow">Question
-              <input id="query" name="query" maxlength="180" placeholder="Example: Anthropic model releases" required>
+              <input id="query" maxlength="180" placeholder="Example: Artemis launch schedule" required>
             </label>
             <label>Desk
               <select id="domain">
@@ -84,7 +173,7 @@
             </label>
             <button type="submit" id="run-mission">Run mission</button>
           </form>
-          <p class="hint" id="mission-hint">Standard depth collects primary sources, then follows the strongest recurring terms.</p>
+          <p class="hint" id="mission-hint">Missions collect public sources and file a verification report.</p>
         </article>
         <div class="grid-2">
           <article class="panel">
@@ -96,54 +185,6 @@
             <div id="findings" class="stack"></div>
           </article>
         </div>
-        <article class="panel" id="inline-report" hidden>
-          <header><h2>Filed assessment</h2><span id="inline-confidence"></span></header>
-          <div id="inline-report-body"></div>
-        </article>
-      </section>
-
-      <section class="view" id="view-watchfloor">
-        <article class="panel">
-          <header>
-            <h2>Watchfloor</h2>
-            <div class="filters">
-              <button class="filter active" data-desk="all">All</button>
-              <button class="filter" data-desk="technology">Technology</button>
-              <button class="filter" data-desk="science">Science</button>
-              <button class="filter" data-desk="aerospace">Aerospace</button>
-              <button class="ghost" id="refresh-watch">Refresh</button>
-            </div>
-          </header>
-          <div id="watch-feed" class="stack"></div>
-        </article>
-      </section>
-
-      <section class="view" id="view-companies">
-        <article class="panel">
-          <header><h2>AI company watchlist</h2><span>Dossier tasking</span></header>
-          <p class="hint">A dossier runs a standard AI-desk mission against the selected organization and files the assessment in Reports.</p>
-          <div id="company-grid" class="company-grid"></div>
-        </article>
-      </section>
-
-      <section class="view" id="view-science">
-        <div class="grid-2">
-          <article class="panel">
-            <header><h2>Science desk</h2><span>Papers and journals</span></header>
-            <div id="science-feed" class="stack"></div>
-          </article>
-          <article class="panel">
-            <header><h2>Aerospace desk</h2><span>Launches and missions</span></header>
-            <div id="space-feed" class="stack"></div>
-          </article>
-        </div>
-      </section>
-
-      <section class="view" id="view-trends">
-        <article class="panel">
-          <header><h2>Trend board</h2><span>Terms repeating across the current watch</span></header>
-          <div id="trend-table"></div>
-        </article>
       </section>
 
       <section class="view" id="view-reports">
@@ -154,19 +195,13 @@
           </article>
           <article class="panel">
             <header><h2 id="report-title">Assessment</h2><span id="report-confidence"></span></header>
-            <div id="report-body"><p class="empty">Select a filed report.</p></div>
+            <div id="report-body" class="pad"><p class="empty">Select a filed report.</p></div>
           </article>
         </div>
       </section>
-
-      <section class="view" id="view-archive">
-        <article class="panel">
-          <header><h2>Mission archive</h2><span>Research history</span></header>
-          <div id="archive" class="stack"></div>
-        </article>
-      </section>
     </main>
   </div>
+  <script src="/static/vendor/leaflet.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
