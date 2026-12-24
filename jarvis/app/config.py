@@ -47,6 +47,16 @@ ALLOWED_HOSTS = {
     "api.github.com",
     "github.com",
     "www.federalregister.gov",
+    "geocoding-api.open-meteo.com",
+    "api.open-meteo.com",
+    "air-quality-api.open-meteo.com",
+    "archive-api.open-meteo.com",
+    "earthquake.usgs.gov",
+    "eonet.gsfc.nasa.gov",
+    "api.weather.gov",
+    "api.rainviewer.com",
+    "gibs.earthdata.nasa.gov",
+    "api.x.ai",
 }
 
 DOMAINS = ("general", "technology", "ai", "science", "aerospace")

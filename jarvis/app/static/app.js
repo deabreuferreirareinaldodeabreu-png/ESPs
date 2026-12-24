@@ -1,7 +1,15 @@
 const state = {
-  view: "operations",
-  desk: "all",
-  missionId: null,
+  view: "command",
+  place: null,
+  weather: null,
+  maps: {},
+  layers: { weather: true, quakes: true, events: true, radar: false, satellite: false },
+  alertCount: 0,
+  radar: null,
+  satellite: null,
+  cities: [],
+  hazards: null,
+  seenAlerts: new Set(),
   poll: null,
 };
 
@@ -24,17 +32,12 @@ function safeLink(url, title) {
       anchor.rel = "noopener noreferrer";
       return anchor;
     }
-  } catch (err) {
-    /* citation stays plain text */
-  }
+  } catch (err) { /* citation stays text */ }
   return el("span", "", title);
 }
 
-function when(value) {
-  if (!value) return "time unknown";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toISOString().replace(".000Z", "Z");
+function num(value, digits = 1) {
+  return typeof value === "number" ? value.toFixed(digits) : "—";
 }
 
 async function api(path, options) {
@@ -47,20 +50,237 @@ async function api(path, options) {
   return data;
 }
 
+function banner(text) {
+  const node = $("banner");
+  if (!text) {
+    node.hidden = true;
+    node.textContent = "";
+    return;
+  }
+  node.hidden = false;
+  node.textContent = text;
+}
+
 function setView(name) {
   state.view = name;
-  document.querySelectorAll(".nav-btn").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.view === name);
-  });
-  document.querySelectorAll(".view").forEach((view) => {
-    view.classList.toggle("active", view.id === `view-${name}`);
-  });
-  if (name === "watchfloor") loadWatch();
-  if (name === "science") loadScience();
-  if (name === "trends") loadTrends();
+  document.querySelectorAll(".nav-btn").forEach((btn) => btn.classList.toggle("active", btn.dataset.view === name));
+  document.querySelectorAll(".view").forEach((view) => view.classList.toggle("active", view.id === `view-${name}`));
+  if (name === "map" || name === "command") setTimeout(() => Object.values(state.maps).forEach((map) => map.invalidateSize()), 50);
+  if (name === "weather") renderWeatherBoard();
+  if (name === "monitor") loadMonitor();
+  if (name === "alerts") loadAlerts();
+  if (name === "engine") loadEngine();
   if (name === "reports") loadReports();
-  if (name === "archive") loadArchive();
-  if (name === "companies") loadCompanies();
+  if (name === "map") loadCities();
+}
+
+function ensureMap(id) {
+  if (state.maps[id]) return state.maps[id];
+  const map = L.map(id, { worldCopyJump: true }).setView([20, 0], 2);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution: "&copy; OpenStreetMap contributors",
+    maxZoom: 12,
+    className: "basemap-dark",
+  }).addTo(map);
+  state.maps[id] = map;
+  map._jarvis = { markers: L.layerGroup().addTo(map), overlays: [] };
+  return map;
+}
+
+function clearOverlays(map) {
+  map._jarvis.markers.clearLayers();
+  map._jarvis.overlays.forEach((layer) => map.removeLayer(layer));
+  map._jarvis.overlays = [];
+}
+
+function drawMap(id) {
+  const map = ensureMap(id);
+  clearOverlays(map);
+  if (state.place) {
+    const marker = L.circleMarker([state.place.latitude, state.place.longitude], {
+      radius: 8, color: "#3ee0ff", fillColor: "#3ee0ff", fillOpacity: 0.8,
+    });
+    const current = state.weather && state.weather.current;
+    marker.bindPopup(
+      `${state.place.name}<br>${current ? `${current.condition}, ${num(current.temperature_c)}°C` : "Weather loading"}`
+    );
+    map._jarvis.markers.addLayer(marker);
+    map.setView([state.place.latitude, state.place.longitude], Math.max(map.getZoom(), 4));
+  }
+  if (state.layers.weather) {
+    state.cities.forEach((city) => {
+      const marker = L.circleMarker([city.latitude, city.longitude], {
+        radius: 6, color: "#3d8bff", fillOpacity: 0.7,
+      });
+      marker.bindPopup(`${city.name}<br>${city.condition}, ${num(city.temperature_c)}°C<br>Open-Meteo ${city.time_local || ""}`);
+      marker.on("click", () => selectPlace(city));
+      map._jarvis.markers.addLayer(marker);
+    });
+  }
+  if (state.layers.quakes && state.hazards) {
+    (state.hazards.earthquakes.data.items || []).slice(0, 40).forEach((quake) => {
+      if (quake.latitude == null) return;
+      const marker = L.circleMarker([quake.latitude, quake.longitude], {
+        radius: Math.max(4, (quake.magnitude || 2) * 1.6),
+        color: "#f0c36a",
+        fillOpacity: 0.45,
+      });
+      marker.bindPopup(`M${quake.magnitude} ${quake.place}<br>USGS`);
+      map._jarvis.markers.addLayer(marker);
+    });
+  }
+  if (state.layers.events && state.hazards) {
+    (state.hazards.events.data.items || []).forEach((event) => {
+      if (event.latitude == null) return;
+      const marker = L.circleMarker([event.latitude, event.longitude], {
+        radius: 6, color: "#ff7a8a", fillOpacity: 0.55,
+      });
+      marker.bindPopup(`${event.title}<br>${(event.categories || []).join(", ")}<br>NASA EONET`);
+      map._jarvis.markers.addLayer(marker);
+    });
+  }
+  if (state.layers.radar && state.radar && state.radar.data.tile_template) {
+    const layer = L.tileLayer(state.radar.data.tile_template, { opacity: 0.55, attribution: "RainViewer" });
+    layer.addTo(map);
+    map._jarvis.overlays.push(layer);
+  }
+  if (state.layers.satellite && state.satellite && state.satellite.data.available) {
+    const layer = L.tileLayer(state.satellite.data.tile_template, { opacity: 0.85, attribution: "NASA GIBS" });
+    layer.addTo(map);
+    map._jarvis.overlays.push(layer);
+  }
+}
+
+function renderKpis() {
+  const weather = state.weather;
+  const rain = weather && weather.next_rain;
+  const cards = [
+    ["Location", state.place ? state.place.name : "Unset"],
+    ["Temperature", weather ? `${num(weather.current.temperature_c)}°C` : "—"],
+    ["Next rain", rain && rain.occurring_now ? "Now" : rain && rain.expected ? rain.time_local.replace("T", " ") : weather ? "None in window" : "—"],
+    ["Days to rain", rain && rain.days_until != null ? String(rain.days_until) : "—"],
+    ["Alerts", String(state.alertCount)],
+    ["Engine", "Grok"],
+  ];
+  $("kpis").replaceChildren();
+  cards.forEach(([label, value]) => {
+    const card = el("div", "kpi");
+    card.append(el("span", "", label), el("strong", "", value));
+    $("kpis").append(card);
+  });
+}
+
+function metric(label, value) {
+  const node = el("div", "metric");
+  node.append(el("span", "", label), el("strong", "", value));
+  return node;
+}
+
+function renderCommandWeather() {
+  const box = $("command-weather");
+  box.replaceChildren();
+  if (!state.weather) {
+    box.append(el("p", "empty", "Search a city to load live conditions."));
+    return;
+  }
+  const current = state.weather.current;
+  const rain = state.weather.next_rain;
+  $("wx-source").textContent = `${state.weather.source.name} · ${state.weather.retrieved_at}`;
+  const grid = el("div", "metrics");
+  grid.append(
+    metric("Condition", current.condition),
+    metric("Temp", `${num(current.temperature_c)}°C`),
+    metric("Feels", `${num(current.apparent_temperature_c)}°C`),
+    metric("Rain now", `${num(current.precipitation_mm)} mm`),
+  );
+  box.append(grid);
+  const rainLine = rain.occurring_now
+    ? "Precipitation is indicated now."
+    : rain.expected
+      ? `Next rainfall ${rain.time_local} ${rain.timezone}, ${num(rain.precipitation_mm)} mm, probability ${rain.probability_percent ?? "—"}%. About ${rain.days_until} days.`
+      : rain.rule;
+  box.append(el("p", "", rainLine));
+  box.append(el("p", "meta", state.weather.source.model_note));
+}
+
+function renderWeatherBoard() {
+  const box = $("weather-board");
+  box.replaceChildren();
+  if (!state.weather) {
+    box.append(el("p", "empty", "Select a location to retrieve the forecast."));
+    return;
+  }
+  const weather = state.weather;
+  const current = weather.current;
+  $("weather-updated").textContent = weather.retrieved_at;
+  const grid = el("div", "metrics");
+  [
+    ["Condition", current.condition],
+    ["Temperature", `${num(current.temperature_c)} °C`],
+    ["Apparent", `${num(current.apparent_temperature_c)} °C`],
+    ["Humidity", `${current.humidity_percent ?? "—"}%`],
+    ["Pressure", `${num(current.pressure_hpa)} hPa`],
+    ["Clouds", `${current.cloud_cover_percent ?? "—"}%`],
+    ["Wind", `${num(current.wind_speed_kmh)} km/h`],
+    ["Gusts", `${num(current.wind_gusts_kmh)} km/h`],
+    ["Direction", `${current.wind_direction_deg ?? "—"}°`],
+    ["UV", current.uv_index == null ? "—" : String(current.uv_index)],
+    ["Precip", `${num(current.precipitation_mm)} mm`],
+    ["Snow", `${num(current.snowfall_cm)} cm`],
+  ].forEach(([label, value]) => grid.append(metric(label, value)));
+  box.append(grid);
+
+  const rain = weather.next_rain;
+  box.append(el("h3", "", "Next rainfall"));
+  box.append(el("p", "", rain.occurring_now
+    ? `Precipitation is occurring now. ${rain.rule}`
+    : rain.expected
+      ? `${rain.time_local} ${rain.timezone}. ${num(rain.precipitation_mm)} mm. Probability ${rain.probability_percent ?? "unavailable"}%. ${rain.hours_until} hours, ${rain.days_until} days. ${rain.rule}`
+      : rain.rule));
+
+  box.append(el("h3", "", "Next 48 hours"));
+  const hours = el("div", "hours");
+  weather.hourly.forEach((hour) => {
+    const cell = el("div", "hour");
+    cell.append(el("b", "", hour.time.slice(11, 16)));
+    cell.append(el("div", "", `${num(hour.temperature_c)}°C`));
+    cell.append(el("div", "meta", `${hour.precipitation_probability_percent ?? "—"}% · ${num(hour.precipitation_mm)} mm`));
+    cell.append(el("div", "meta", hour.condition));
+    hours.append(cell);
+  });
+  box.append(hours);
+
+  box.append(el("h3", "", "Daily forecast"));
+  box.append(el("p", "meta", weather.daily_coverage));
+  const days = el("div", "days");
+  weather.daily.forEach((day) => {
+    const cell = el("div", "day");
+    cell.append(el("b", "", day.date.slice(5)));
+    cell.append(el("div", "", `${num(day.temperature_min_c)} / ${num(day.temperature_max_c)}°C`));
+    cell.append(el("div", "meta", `${day.precipitation_probability_percent ?? "—"}% · ${num(day.precipitation_mm)} mm`));
+    cell.append(el("div", "meta", day.condition));
+    days.append(cell);
+  });
+  box.append(days);
+
+  box.append(el("h3", "", "Official alerts and model signals"));
+  const official = weather.official_alerts;
+  if (!official.available) box.append(el("p", "", official.detail));
+  else if (!official.items.length) box.append(el("p", "", "NWS returned no active alerts for this point."));
+  official.items.forEach((item) => box.append(el("p", "", `${item.event}: ${item.headline || item.area}`)));
+  (weather.model_signals || []).forEach((signal) => box.append(el("p", "meta", signal.label)));
+
+  box.append(el("h3", "", "Historical comparison"));
+  const history = weather.history;
+  if (!history.available) box.append(el("p", "", history.detail || "Archive comparison unavailable."));
+  else {
+    box.append(el("p", "", `${history.past.date}: high ${num(history.past.temperature_max_c)}°C, precipitation ${num(history.past.precipitation_mm)} mm. Delta versus today's forecast high: ${history.max_temp_delta_c ?? "—"}°C.`));
+    box.append(el("p", "meta", history.note));
+  }
+
+  box.append(el("h3", "", "Source and limitations"));
+  box.append(el("p", "meta", `${weather.source.name} · retrieved ${weather.retrieved_at} · ${weather.timezone}`));
+  weather.limitations.forEach((line) => box.append(el("p", "meta", line)));
 }
 
 function renderFeed(target, items) {
@@ -72,133 +292,152 @@ function renderFeed(target, items) {
   items.forEach((item) => {
     const row = el("div", "item");
     row.append(safeLink(item.url, item.title));
-    row.append(el("div", "meta", `${item.publisher || item.source} · ${item.desk || ""} · ${when(item.published_at || item.collected_at)}`));
-    if (item.snippet) row.append(el("div", "meta", item.snippet));
+    row.append(el("div", "meta", `${item.publisher || item.source} · ${item.desk || ""} · ${item.published_at || item.collected_at || ""}`));
     target.append(row);
   });
 }
 
-function renderSources(target, sources) {
+function renderAlerts(target, alerts) {
   target.replaceChildren();
-  if (!sources.length) {
-    target.append(el("p", "empty", "Source checks begin with the first watchfloor refresh."));
+  if (!alerts.length) {
+    target.append(el("p", "empty", "No alerts match the current thresholds."));
     return;
   }
-  sources.forEach((source) => {
-    const card = el("div", "source");
-    card.append(el("b", "", source.source));
-    const status = el("small", source.ok ? "ok" : "down", source.ok ? "online" : "degraded");
-    card.append(status);
-    card.append(el("small", "", ` ${source.latency_ms || 0} ms`));
-    target.append(card);
-  });
-}
-
-function renderMissions(target, missions) {
-  target.replaceChildren();
-  if (!missions.length) {
-    target.append(el("p", "empty", "No missions filed yet."));
-    return;
-  }
-  missions.forEach((mission) => {
-    const row = el("button", "item");
-    row.style.background = "transparent";
-    row.style.border = "0";
-    row.style.textAlign = "left";
-    row.style.width = "100%";
-    row.append(el("div", "", mission.query));
-    row.append(el("div", "meta", `${mission.id} · ${mission.domain} · ${mission.depth} · ${mission.status}`));
-    row.addEventListener("click", () => openMission(mission.id));
+  alerts.forEach((alert) => {
+    const row = el("div", "item");
+    row.append(el("div", "", alert.title));
+    row.append(el("div", "meta", `${alert.kind} · ${alert.source} · ${alert.detail}`));
     target.append(row);
   });
 }
 
-async function refreshOperations() {
-  const data = await api("/api/overview");
-  const counts = data.counts;
-  const kpis = [
-    ["Sources online", `${counts.sources_online}/${counts.sources_seen || 0}`],
-    ["Watch items", counts.feed_items],
-    ["Missions", counts.missions],
-    ["Active", counts.missions_active],
-    ["Reports", counts.reports],
-    ["Corroborated", counts.corroborated_findings],
-  ];
-  $("kpis").replaceChildren();
-  kpis.forEach(([label, value]) => {
-    const card = el("div", "kpi");
-    card.append(el("span", "", label));
-    card.append(el("strong", "", String(value)));
-    $("kpis").append(card);
-  });
-  renderFeed($("ops-feed"), data.feed);
-  renderSources($("ops-sources"), data.health);
-  $("source-count").textContent = `${data.health.length} checked`;
-  $("ops-trends").replaceChildren();
-  if (!data.trends.length) $("ops-trends").append(el("p", "empty", "Trend signals appear after the watchfloor refresh."));
-  data.trends.forEach((trend) => {
-    const chip = el("div", "chip");
-    chip.append(el("b", "", trend.term));
-    chip.append(document.createTextNode(` · ${trend.desk} · ${trend.score}`));
-    $("ops-trends").append(chip);
-  });
-  renderMissions($("ops-missions"), data.missions);
-  const online = data.health.filter((item) => item.ok).length;
-  $("watch-state").textContent = data.health.length
-    ? `Watchfloor ${online}/${data.health.length} sources`
-    : "Watchfloor collecting";
-}
-
-async function loadWatch() {
-  const data = await api(`/api/feed?desk=${encodeURIComponent(state.desk)}`);
-  renderFeed($("watch-feed"), data.items);
-}
-
-async function loadScience() {
-  const [science, space] = await Promise.all([
-    api("/api/feed?desk=science"),
-    api("/api/feed?desk=aerospace"),
-  ]);
-  renderFeed($("science-feed"), science.items);
-  renderFeed($("space-feed"), space.items);
-}
-
-async function loadTrends() {
-  const data = await api("/api/trends");
-  const box = $("trend-table");
-  box.replaceChildren();
-  if (!data.trends.length) {
-    box.append(el("p", "empty", "No trend signals yet."));
-    return;
+async function selectPlace(place) {
+  state.place = {
+    name: place.name,
+    latitude: place.latitude,
+    longitude: place.longitude,
+  };
+  banner("Loading live weather…");
+  try {
+    const packed = await api(`/api/weather?lat=${place.latitude}&lon=${place.longitude}&place=${encodeURIComponent(place.name)}`);
+    state.weather = packed.data;
+    if (packed.stale) banner(packed.error || "Showing cached weather.");
+    else banner("");
+    $("link-state").textContent = packed.stale ? "Weather cache" : "Link online";
+    renderCommandWeather();
+    renderWeatherBoard();
+    renderKpis();
+    drawMap("map-command");
+    if (state.maps["map-full"]) drawMap("map-full");
+    await loadAlerts();
+    await api("/api/preferences", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...(await currentPrefs()), place: place.name, latitude: place.latitude, longitude: place.longitude }),
+    });
+  } catch (err) {
+    banner(err.message);
+    $("link-state").textContent = "Weather unavailable";
   }
-  const table = el("table");
-  const head = el("tr");
-  ["Term", "Desk", "Signal", "Example"].forEach((label) => head.append(el("th", "", label)));
-  table.append(head);
-  data.trends.forEach((trend) => {
-    const row = el("tr");
-    row.append(el("td", "", trend.term));
-    row.append(el("td", "", trend.desk));
-    row.append(el("td", "", String(trend.score)));
-    row.append(el("td", "", trend.example || ""));
-    table.append(row);
-  });
-  box.append(table);
 }
 
-async function loadCompanies() {
-  const data = await api("/api/companies");
-  const grid = $("company-grid");
+async function currentPrefs() {
+  const data = await api("/api/preferences");
+  return data.preferences;
+}
+
+async function loadAlerts() {
+  const query = state.place ? `?lat=${state.place.latitude}&lon=${state.place.longitude}` : "";
+  const data = await api("/api/alerts" + query);
+  state.alertCount = data.alerts.length;
+  renderAlerts($("command-alerts"), data.alerts);
+  renderAlerts($("alert-list"), data.alerts);
+  $("alert-count").textContent = `${data.alerts.length} active`;
+  $("alert-updated").textContent = data.generated_at;
+  fillPrefs(data.preferences);
+  if (data.preferences.browser_notifications && Notification.permission === "granted") {
+    data.alerts.forEach((alert) => {
+      if (state.seenAlerts.has(alert.id)) return;
+      state.seenAlerts.add(alert.id);
+      new Notification(alert.title, { body: alert.detail });
+    });
+  }
+  renderKpis();
+}
+
+function fillPrefs(prefs) {
+  ["rain_hours", "rain_probability", "temp_change_c", "quake_magnitude"].forEach((key) => {
+    if ($(key) && prefs[key] != null) $(key).value = prefs[key];
+  });
+  ["notify_rain", "notify_weather", "notify_temperature", "notify_quakes", "notify_world", "notify_technology", "browser_notifications"].forEach((key) => {
+    if ($(key)) $(key).checked = Boolean(prefs[key]);
+  });
+}
+
+async function loadCities() {
+  const packed = await api("/api/weather/cities");
+  state.cities = packed.data || [];
+  const grid = $("city-grid");
   grid.replaceChildren();
-  data.companies.forEach((company) => {
-    const button = el("button", "company", company.name);
-    button.append(el("small", "", "Open dossier"));
-    button.addEventListener("click", () => startDossier(company.name));
+  state.cities.forEach((city) => {
+    const button = el("button", "city");
+    button.append(el("div", "", city.name));
+    button.append(el("div", "meta", `${city.condition} · ${num(city.temperature_c)}°C · ${city.time_local || ""}`));
+    button.addEventListener("click", () => selectPlace(city));
     grid.append(button);
   });
+  drawMap("map-full");
+  $("map-note").textContent = "Basemap © OpenStreetMap contributors. City weather © Open-Meteo. Earthquakes © USGS. Events © NASA EONET.";
 }
 
-async function loadReports(selectId) {
+async function loadHazards() {
+  state.hazards = await api("/api/hazards");
+  state.radar = await api("/api/radar");
+  state.satellite = await api("/api/satellite");
+}
+
+async function loadMonitor() {
+  const overview = await api("/api/overview");
+  renderFeed($("monitor-feed"), overview.feed);
+  const box = $("hazard-board");
+  box.replaceChildren();
+  if (!state.hazards) await loadHazards();
+  const quakes = state.hazards.earthquakes;
+  box.append(el("div", "meta", `${quakes.data.source} · ${quakes.data.retrieved_at}${quakes.stale ? " · stale cache" : ""}`));
+  (quakes.data.items || []).slice(0, 8).forEach((quake) => {
+    const row = el("div", "item");
+    row.append(safeLink(quake.url, `M${quake.magnitude} ${quake.place}`));
+    row.append(el("div", "meta", `Depth ${num(quake.depth_km)} km`));
+    box.append(row);
+  });
+  const events = state.hazards.events;
+  box.append(el("div", "meta", `${events.data.source} · ${events.data.retrieved_at}`));
+  (events.data.items || []).slice(0, 8).forEach((event) => {
+    const row = el("div", "item");
+    row.append(el("div", "", event.title));
+    row.append(el("div", "meta", (event.categories || []).join(", ")));
+    box.append(row);
+  });
+  if (state.place) {
+    try {
+      const air = await api(`/api/air?lat=${state.place.latitude}&lon=${state.place.longitude}`);
+      box.append(el("div", "item", `Air quality for ${state.place.name}: US AQI ${air.data.us_aqi ?? "—"}, PM2.5 ${air.data.pm2_5 ?? "—"}`));
+      box.append(el("div", "meta", `${air.data.source} · ${air.data.time_local || air.data.retrieved_at}. ${air.data.note}`));
+    } catch (err) {
+      box.append(el("p", "empty", err.message));
+    }
+  } else {
+    box.append(el("p", "empty", "Select a city to load air quality."));
+  }
+}
+
+async function loadEngine() {
+  const status = await api("/api/engine");
+  $("engine-state").textContent = status.configured ? `${status.model} ready` : "Grok key not configured";
+  $("briefing-state").textContent = status.configured ? status.model : "Grok offline";
+}
+
+async function loadReports() {
   const data = await api("/api/reports");
   const index = $("report-index");
   index.replaceChildren();
@@ -210,97 +449,20 @@ async function loadReports(selectId) {
     const row = el("button", "item");
     row.style.cssText = "background:transparent;border:0;text-align:left;width:100%";
     row.append(el("div", "", report.title));
-    row.append(el("div", "meta", `${when(report.created_at)} · confidence ${report.confidence}`));
+    row.append(el("div", "meta", report.created_at));
     row.addEventListener("click", () => showReport(report.id));
     index.append(row);
   });
-  if (selectId) showReport(selectId);
-  else if (data.reports[0]) showReport(data.reports[0].id);
-}
-
-function renderReport(target, report) {
-  const body = report.body;
-  target.replaceChildren();
-  const wrap = el("div", "report");
-  wrap.append(el("p", "meta", `${body.classification} · ${body.domain} · ${body.depth} · ${when(body.prepared_at)}`));
-  const bluf = el("p", "bluf", body.bluf);
-  wrap.append(bluf);
-  wrap.append(el("p", "meta", `Assessment confidence: ${body.confidence_label} (${body.confidence}) · ${body.document_count} records · ${body.publisher_count} publishers`));
-
-  const section = (title, nodes) => {
-    wrap.append(el("h3", "", title));
-    nodes.forEach((node) => wrap.append(node));
-  };
-
-  section("Key judgments", (body.judgments || []).map((item) => {
-    const p = el("p", "", `${item.confidence}: ${item.text}`);
-    const basis = el("div", "meta", item.basis);
-    const box = el("div");
-    box.append(p, basis);
-    return box;
-  }));
-
-  const findingNodes = (items, empty) => {
-    if (!items || !items.length) return [el("p", "empty", empty)];
-    return items.map((item) => {
-      const box = el("div", "finding");
-      box.append(el("div", `status ${item.status}`, item.status.replace("_", " ")));
-      box.append(el("div", "", item.claim));
-      box.append(el("div", "meta", `${(item.publishers || []).join(", ")} · ${item.notes || ""}`));
-      return box;
-    });
-  };
-
-  section("Corroborated findings", findingNodes(body.corroborated, "None in this collection."));
-  section("Contested figures", findingNodes(body.contested, "No numeric disagreement detected."));
-  section("Single-source items", findingNodes(body.unconfirmed, "None retained."));
-
-  section("Timeline", (body.timeline || []).length ? body.timeline.map((item) => {
-    const row = el("div", "item");
-    row.append(safeLink(item.url, item.title));
-    row.append(el("div", "meta", `${item.publisher} · ${when(item.when)}`));
-    return row;
-  }) : [el("p", "empty", "No dated records.")]);
-
-  section("Collection gaps", (body.gaps || []).map((gap) => el("p", "", gap)));
-  section("Method", [el("p", "", body.method)]);
-
-  section("Source register", (body.sources || []).slice(0, 20).map((item) => {
-    const row = el("div", "item");
-    row.append(safeLink(item.url, item.title));
-    row.append(el("div", "meta", `${item.publisher} · ${item.source}`));
-    return row;
-  }));
-  target.append(wrap);
 }
 
 async function showReport(id) {
   const report = await api(`/api/reports/${id}`);
   $("report-title").textContent = report.title;
-  $("report-confidence").textContent = report.body.confidence_label;
-  renderReport($("report-body"), report);
-}
-
-async function loadArchive() {
-  const data = await api("/api/missions");
-  renderMissions($("archive"), data.missions);
-}
-
-function renderFindings(findings) {
-  const box = $("findings");
-  box.replaceChildren();
-  $("finding-count").textContent = findings.length ? `${findings.length} clusters` : "";
-  if (!findings.length) {
-    box.append(el("p", "empty", "Findings appear when collection finishes."));
-    return;
-  }
-  findings.slice(0, 12).forEach((item) => {
-    const row = el("div", "finding");
-    row.append(el("div", `status ${item.status}`, item.status.replace("_", " ")));
-    row.append(el("div", "", item.claim));
-    row.append(el("div", "meta", (item.publishers || []).join(", ")));
-    box.append(row);
-  });
+  $("report-confidence").textContent = report.body.confidence_label || "";
+  const body = $("report-body");
+  body.replaceChildren();
+  body.append(el("p", "bluf", report.body.bluf || ""));
+  (report.body.judgments || []).forEach((item) => body.append(el("p", "", `${item.confidence}: ${item.text}`)));
 }
 
 async function pollMission(id) {
@@ -310,88 +472,145 @@ async function pollMission(id) {
   log.replaceChildren();
   data.events.forEach((event) => {
     const item = el("li");
-    item.append(el("strong", "", event.stage));
-    item.append(document.createTextNode(` — ${event.message}`));
+    item.textContent = `${event.stage} — ${event.message}`;
     log.append(item);
   });
-  renderFindings(data.findings || []);
-  if (data.report) {
-    $("inline-report").hidden = false;
-    $("inline-confidence").textContent = data.report.body.confidence_label;
-    renderReport($("inline-report-body"), data.report);
-  }
+  const findings = $("findings");
+  findings.replaceChildren();
+  (data.findings || []).slice(0, 10).forEach((item) => {
+    const row = el("div", "finding");
+    row.append(el("div", "status", item.status));
+    row.append(el("div", "", item.claim));
+    findings.append(row);
+  });
   if (data.mission.status === "complete" || data.mission.status === "failed") {
     clearInterval(state.poll);
     state.poll = null;
     $("run-mission").disabled = false;
-    if (data.mission.status === "failed") {
-      $("mission-hint").textContent = "Mission failed during collection or filing. The log below has the stage that stopped.";
-    } else if (data.mission.status === "complete") {
-      $("mission-hint").textContent = "Assessment filed. Open Reports to compare it with earlier missions.";
-    }
-    refreshOperations().catch(() => {});
   }
 }
 
-async function openMission(id) {
-  state.missionId = id;
-  setView("research");
-  $("inline-report").hidden = true;
-  await pollMission(id);
-  const mission = await api(`/api/missions/${id}`);
-  if (mission.mission.status === "queued" || mission.mission.status === "running") {
-    $("run-mission").disabled = true;
-    state.poll = setInterval(() => pollMission(id).catch(() => {}), 1200);
-  }
-}
+document.querySelectorAll(".nav-btn").forEach((btn) => btn.addEventListener("click", () => setView(btn.dataset.view)));
 
-async function startMission(query, domain, depth) {
-  $("mission-hint").textContent = "Mission accepted. Collectors are running.";
-  $("run-mission").disabled = true;
-  $("inline-report").hidden = true;
-  const created = await api("/api/missions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query, domain, depth }),
-  });
-  state.missionId = created.id;
-  setView("research");
-  await pollMission(created.id);
-  state.poll = setInterval(() => pollMission(created.id).catch((err) => {
-    $("mission-hint").textContent = err.message;
-  }), 1200);
-}
-
-async function startDossier(name) {
-  $("query").value = `${name} artificial intelligence`;
-  $("domain").value = "ai";
-  await startMission(`${name} artificial intelligence`, "ai", "standard");
-}
-
-document.querySelectorAll(".nav-btn").forEach((btn) => {
-  btn.addEventListener("click", () => setView(btn.dataset.view));
-});
-
-document.querySelectorAll(".filter").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    state.desk = btn.dataset.desk;
-    document.querySelectorAll(".filter").forEach((item) => item.classList.toggle("active", item === btn));
-    loadWatch().catch(() => {});
-  });
-});
-
-$("mission-form").addEventListener("submit", (event) => {
+$("place-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  startMission($("query").value, $("domain").value, $("depth").value).catch((err) => {
+  try {
+    const data = await api(`/api/geocode?q=${encodeURIComponent($("place-query").value)}`);
+    if (!data.results.length) {
+      banner("No matching place was returned.");
+      return;
+    }
+    const hit = data.results[0];
+    await selectPlace({ name: `${hit.name}, ${hit.country || ""}`.replace(/, $/, ""), latitude: hit.latitude, longitude: hit.longitude });
+  } catch (err) {
+    banner(err.message);
+  }
+});
+
+document.querySelectorAll("[data-layer]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const layer = btn.dataset.layer;
+    state.layers[layer] = !state.layers[layer];
+    btn.classList.toggle("active", state.layers[layer]);
+    drawMap("map-full");
+    const notes = ["Basemap © OpenStreetMap contributors."];
+    if (state.layers.radar && state.radar) notes.push(state.radar.data.note);
+    if (state.layers.satellite && state.satellite) {
+      notes.push(state.satellite.data.available
+        ? `Satellite imagery ${state.satellite.data.date} from NASA GIBS. ${state.satellite.data.note}`
+        : state.satellite.data.detail);
+    }
+    $("map-note").textContent = notes.join(" ");
+  });
+});
+
+$("alert-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const prefs = await currentPrefs();
+  const payload = {
+    ...prefs,
+    rain_hours: Number($("rain_hours").value),
+    rain_probability: Number($("rain_probability").value),
+    temp_change_c: Number($("temp_change_c").value),
+    quake_magnitude: Number($("quake_magnitude").value),
+    notify_rain: $("notify_rain").checked,
+    notify_weather: $("notify_weather").checked,
+    notify_temperature: $("notify_temperature").checked,
+    notify_quakes: $("notify_quakes").checked,
+    notify_world: $("notify_world").checked,
+    notify_technology: $("notify_technology").checked,
+    browser_notifications: $("browser_notifications").checked,
+  };
+  if (payload.browser_notifications && Notification.permission !== "granted") {
+    await Notification.requestPermission();
+  }
+  await api("/api/preferences", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  $("pref-status").textContent = "Thresholds saved.";
+  await loadAlerts();
+});
+
+$("run-briefing").addEventListener("click", async () => {
+  $("briefing").textContent = "Requesting briefing…";
+  try {
+    const result = await api("/api/briefing", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        question: "Daily briefing",
+        latitude: state.place && state.place.latitude,
+        longitude: state.place && state.place.longitude,
+        place: state.place && state.place.name,
+      }),
+    });
+    $("briefing").replaceChildren();
+    if (!result.available) {
+      $("briefing").append(el("p", "", result.detail));
+      $("briefing").append(el("p", "meta", "No Grok briefing was generated."));
+      return;
+    }
+    $("briefing").append(el("p", "", result.text));
+    $("briefing").append(el("p", "meta", `${result.engine} · ${result.model}`));
+  } catch (err) {
+    $("briefing").textContent = err.message;
+  }
+});
+
+$("ask-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("answer").textContent = "Asking Grok…";
+  try {
+    const result = await api("/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        question: $("question").value,
+        latitude: state.place && state.place.latitude,
+        longitude: state.place && state.place.longitude,
+        place: state.place && state.place.name,
+      }),
+    });
+    $("answer").replaceChildren();
+    $("answer").append(el("p", "", result.available ? result.text : result.detail));
+  } catch (err) {
+    $("answer").textContent = err.message;
+  }
+});
+
+$("mission-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("run-mission").disabled = true;
+  try {
+    const created = await api("/api/missions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: $("query").value, domain: $("domain").value, depth: $("depth").value }),
+    });
+    await pollMission(created.id);
+    state.poll = setInterval(() => pollMission(created.id).catch(() => {}), 1200);
+  } catch (err) {
     $("run-mission").disabled = false;
     $("mission-hint").textContent = err.message;
-  });
-});
-
-$("refresh-watch").addEventListener("click", () => {
-  api("/api/monitor/refresh", { method: "POST" })
-    .then(() => loadWatch())
-    .catch((err) => { $("watch-state").textContent = err.message; });
+  }
 });
 
 function tick() {
@@ -400,9 +619,39 @@ function tick() {
 tick();
 setInterval(tick, 1000);
 
-refreshOperations().catch(() => {
-  $("watch-state").textContent = "Operations link unavailable";
+window.addEventListener("offline", () => {
+  $("link-state").textContent = "Browser offline";
+  banner("The browser is offline. Displayed values are the last successful retrieval.");
 });
+window.addEventListener("online", () => {
+  $("link-state").textContent = "Link online";
+  banner("");
+});
+
+async function boot() {
+  ensureMap("map-command");
+  ensureMap("map-full");
+  try {
+    const prefs = await currentPrefs();
+    fillPrefs(prefs);
+    await loadEngine();
+    const overview = await api("/api/overview");
+    renderFeed($("command-feed"), overview.feed);
+    await loadHazards();
+    await loadCities();
+    drawMap("map-command");
+    if (prefs.latitude != null && prefs.longitude != null) {
+      await selectPlace({ name: prefs.place || "Saved location", latitude: prefs.latitude, longitude: prefs.longitude });
+    } else {
+      await loadAlerts();
+      renderKpis();
+    }
+  } catch (err) {
+    banner(err.message);
+    $("link-state").textContent = "Startup retrieval failed";
+  }
+}
+boot();
 setInterval(() => {
-  if (state.view === "operations") refreshOperations().catch(() => {});
-}, 8000);
+  if (state.place) selectPlace(state.place).catch(() => {});
+}, 10 * 60 * 1000);
