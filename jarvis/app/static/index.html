@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JARVIS Intelligence</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%230c0e11'/><text x='16' y='22' text-anchor='middle' font-size='18' fill='%238eb4c4' font-family='monospace'>J</text></svg>">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark">J</span>
+      <div>
+        <strong>JARVIS</strong>
+        <span>Intelligence Operations</span>
+      </div>
+    </div>
+    <div class="top-meta">
+      <span class="pill" id="watch-state">Watchfloor starting</span>
+      <span class="clock" id="clock">--:--:-- UTC</span>
+    </div>
+  </header>
+
+  <div class="shell">
+    <nav class="rail" aria-label="Desks">
+      <button class="nav-btn active" data-view="operations">Operations</button>
+      <button class="nav-btn" data-view="research">Research</button>
+      <button class="nav-btn" data-view="watchfloor">Watchfloor</button>
+      <button class="nav-btn" data-view="companies">Companies</button>
+      <button class="nav-btn" data-view="science">Science &amp; Space</button>
+      <button class="nav-btn" data-view="trends">Trends</button>
+      <button class="nav-btn" data-view="reports">Reports</button>
+      <button class="nav-btn" data-view="archive">Archive</button>
+    </nav>
+
+    <main>
+      <section class="view active" id="view-operations">
+        <div class="kpis" id="kpis"></div>
+        <div class="grid-2">
+          <article class="panel">
+            <header><h2>Live collection</h2><span>Watchfloor</span></header>
+            <div id="ops-feed" class="stack"></div>
+          </article>
+          <article class="panel">
+            <header><h2>Source posture</h2><span id="source-count"></span></header>
+            <div id="ops-sources" class="source-grid"></div>
+          </article>
+        </div>
+        <div class="grid-2">
+          <article class="panel">
+            <header><h2>Emerging signals</h2><span>Current watch</span></header>
+            <div id="ops-trends" class="chips"></div>
+          </article>
+          <article class="panel">
+            <header><h2>Recent missions</h2><span>History</span></header>
+            <div id="ops-missions" class="stack"></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="view" id="view-research">
+        <article class="panel">
+          <header><h2>Research tasking</h2><span>Open source</span></header>
+          <form id="mission-form" class="tasking">
+            <label class="grow">Question
+              <input id="query" name="query" maxlength="180" placeholder="Example: Anthropic model releases" required>
+            </label>
+            <label>Desk
+              <select id="domain">
+                <option value="general">General</option>
+                <option value="technology">Technology</option>
+                <option value="ai">Artificial intelligence</option>
+                <option value="science">Science</option>
+                <option value="aerospace">Aerospace</option>
+              </select>
+            </label>
+            <label>Depth
+              <select id="depth">
+                <option value="scan">Scan</option>
+                <option value="standard" selected>Standard</option>
+                <option value="deep">Deep</option>
+              </select>
+            </label>
+            <button type="submit" id="run-mission">Run mission</button>
+          </form>
+          <p class="hint" id="mission-hint">Standard depth collects primary sources, then follows the strongest recurring terms.</p>
+        </article>
+        <div class="grid-2">
+          <article class="panel">
+            <header><h2>Mission log</h2><span id="mission-status">Idle</span></header>
+            <ol id="mission-log" class="log"></ol>
+          </article>
+          <article class="panel">
+            <header><h2>Verification</h2><span id="finding-count"></span></header>
+            <div id="findings" class="stack"></div>
+          </article>
+        </div>
+        <article class="panel" id="inline-report" hidden>
+          <header><h2>Filed assessment</h2><span id="inline-confidence"></span></header>
+          <div id="inline-report-body"></div>
+        </article>
+      </section>
+
+      <section class="view" id="view-watchfloor">
+        <article class="panel">
+          <header>
+            <h2>Watchfloor</h2>
+            <div class="filters">
+              <button class="filter active" data-desk="all">All</button>
+              <button class="filter" data-desk="technology">Technology</button>
+              <button class="filter" data-desk="science">Science</button>
+              <button class="filter" data-desk="aerospace">Aerospace</button>
+              <button class="ghost" id="refresh-watch">Refresh</button>
+            </div>
+          </header>
+          <div id="watch-feed" class="stack"></div>
+        </article>
+      </section>
+
+      <section class="view" id="view-companies">
+        <article class="panel">
+          <header><h2>AI company watchlist</h2><span>Dossier tasking</span></header>
+          <p class="hint">A dossier runs a standard AI-desk mission against the selected organization and files the assessment in Reports.</p>
+          <div id="company-grid" class="company-grid"></div>
+        </article>
+      </section>
+
+      <section class="view" id="view-science">
+        <div class="grid-2">
+          <article class="panel">
+            <header><h2>Science desk</h2><span>Papers and journals</span></header>
+            <div id="science-feed" class="stack"></div>
+          </article>
+          <article class="panel">
+            <header><h2>Aerospace desk</h2><span>Launches and missions</span></header>
+            <div id="space-feed" class="stack"></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="view" id="view-trends">
+        <article class="panel">
+          <header><h2>Trend board</h2><span>Terms repeating across the current watch</span></header>
+          <div id="trend-table"></div>
+        </article>
+      </section>
+
+      <section class="view" id="view-reports">
+        <div class="grid-report">
+          <article class="panel">
+            <header><h2>Report index</h2></header>
+            <div id="report-index" class="stack"></div>
+          </article>
+          <article class="panel">
+            <header><h2 id="report-title">Assessment</h2><span id="report-confidence"></span></header>
+            <div id="report-body"><p class="empty">Select a filed report.</p></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="view" id="view-archive">
+        <article class="panel">
+          <header><h2>Mission archive</h2><span>Research history</span></header>
+          <div id="archive" class="stack"></div>
+        </article>
+      </section>
+    </main>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
