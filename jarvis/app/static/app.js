@@ -10,6 +10,7 @@ const state = {
   bannerKind: null,
   radarError: null,
   satelliteError: null,
+  locationSaved: true,
   radar: null,
   satellite: null,
   cities: [],
@@ -349,7 +350,7 @@ async function selectPlace(place, options = {}) {
     latitude: place.latitude,
     longitude: place.longitude,
   };
-  if (!options.quiet) banner("Loading live weather…");
+  if (!options.quiet) banner("Loading live weather…", "weather");
   try {
     const packed = await api(`/api/weather?lat=${place.latitude}&lon=${place.longitude}&place=${encodeURIComponent(place.name)}`);
     if (seq !== state.placeSeq) return;
@@ -368,7 +369,7 @@ async function selectPlace(place, options = {}) {
     $("link-state").textContent = "Weather unavailable";
     return;
   }
-  if (options.persist !== false) {
+  if (options.persist !== false || !state.locationSaved) {
     try {
       if (seq !== state.placeSeq) return;
       await api("/api/location", {
@@ -376,9 +377,13 @@ async function selectPlace(place, options = {}) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ place: place.name, latitude: place.latitude, longitude: place.longitude }),
       });
+      if (seq !== state.placeSeq) return;
+      state.locationSaved = true;
+      if (state.bannerKind === "location") banner("");
     } catch (err) {
       if (seq !== state.placeSeq) return;
-      banner(`Weather loaded. ${err.message}`, "weather");
+      state.locationSaved = false;
+      banner(`Weather loaded. ${err.message}`, "location");
     }
   }
   if (seq !== state.placeSeq) return;
@@ -406,7 +411,8 @@ async function loadAlerts(options = {}) {
   $("alert-count").textContent = `${data.alerts.length} active`;
   $("alert-updated").textContent = data.generated_at;
   if (options.fill !== false && !state.prefsDirty) fillPrefs(data.preferences);
-  if (data.errors && data.errors.length) banner(data.errors.join(" "));
+  if (data.errors && data.errors.length) banner(data.errors.join(" "), "alerts");
+  else if (state.bannerKind === "alerts") banner("");
   if (data.preferences.browser_notifications && Notification.permission === "granted") {
     data.alerts.forEach((alert) => {
       if (state.seenAlerts.has(alert.id)) return;
@@ -618,19 +624,23 @@ document.querySelectorAll("[data-layer]").forEach((btn) => {
     state.layers[layer] = !state.layers[layer];
     btn.classList.toggle("active", state.layers[layer]);
     drawMap("map-full");
-    const notes = ["Basemap © OpenStreetMap contributors."];
-    if (state.layers.radar && state.radar) notes.push(state.radar.data.note);
-    else if (state.layers.radar && state.radarError) notes.push(state.radarError);
-    if (state.layers.satellite && state.satellite) {
-      notes.push(state.satellite.data.available
-        ? `Satellite imagery ${state.satellite.data.date} from NASA GIBS. ${state.satellite.data.note}`
-        : state.satellite.data.detail);
-    } else if (state.layers.satellite && state.satelliteError) {
-      notes.push(state.satelliteError);
-    }
-    $("map-note").textContent = notes.join(" ");
+    updateMapNote();
   });
 });
+
+function updateMapNote() {
+  const notes = ["Basemap © OpenStreetMap contributors."];
+  if (state.layers.radar && state.radar) notes.push(state.radar.data.note);
+  else if (state.layers.radar && state.radarError) notes.push(state.radarError);
+  if (state.layers.satellite && state.satellite) {
+    notes.push(state.satellite.data.available
+      ? `Satellite imagery ${state.satellite.data.date} from NASA GIBS. ${state.satellite.data.note}`
+      : state.satellite.data.detail);
+  } else if (state.layers.satellite && state.satelliteError) {
+    notes.push(state.satelliteError);
+  }
+  $("map-note").textContent = notes.join(" ");
+}
 
 $("alert-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -790,5 +800,6 @@ setInterval(() => {
   loadHazards().then(() => {
     drawMap("map-command");
     if (state.maps["map-full"]) drawMap("map-full");
+    updateMapNote();
   }).catch(() => {});
 }, 10 * 60 * 1000);
